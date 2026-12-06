@@ -10,8 +10,8 @@
 Merkle Tree Certificates (MTC) are X.509 certificates whose signature is an
 **inclusion proof** into an append-only issuance log, plus a quorum of
 cosignatures over that log's subtrees. This library implements the full
-normative surface of the draft — subtrees, logs, certificates, landmarks,
-cosigners, quorum policies, revocation, and verification — as pure Clojure
+normative surface of the draft (subtrees, logs, certificates, landmarks,
+cosigners, quorum policies, revocation, and verification) as pure Clojure
 that runs on [jolt](https://github.com/jolt-lang/jolt) (Clojure on Chez Scheme,
 no JVM), and as standalone native binaries.
 
@@ -41,7 +41,7 @@ You need a [jolt](https://github.com/jolt-lang/jolt) binary on your `PATH`
 (`jolt --version`).
 
 ```bash
-# 1. build the CLI (needs the :crypto alias for real Ed25519 keys)
+# 1. build the CLI (needs the :crypto alias for real ML-DSA keys)
 JOLT_SKIP_MIN_VERSION=1 jolt -A:crypto build -m mtc.cli -o mtc-cli
 
 # 2. issue a self-signed MTC for a name — generates a keypair, writes PEM files
@@ -74,7 +74,7 @@ Prefer to run without compiling? The same command works interpreted:
 * **Quorum** — the set of cosignatures a relying party requires before it
   trusts a subtree (e.g. "the CA plus at least 2 witnesses").
 * **Landmark** — a named, expired snapshot of the log that lets certificates
-  be issued later against a larger, predistributed subtree — smaller proofs,
+  be issued later against a larger, predistributed subtree: smaller proofs,
   no per-certificate cosignatures.
 * **serialNumber** — `(log_number << 48) | entry_index`.
 
@@ -98,7 +98,7 @@ curl localhost:8080/key/0  -o key.pem       # the matching private key
 
 OpenSSL can parse the result — `openssl x509 -in cert.pem -noout -text` shows
 the trust-anchor-ID issuer, the `id-alg-mtcProof` signature algorithm, and the
-Ed25519 subject key. It cannot *verify* it: that is what this library is for.
+ML-DSA subject key. It cannot *verify* it: that is what this library is for.
 
 ### 2. Transparency via a cosigner quorum
 
@@ -153,7 +153,7 @@ serves the page (200); without one it returns 401.
 ### 4. A command-line tool
 
 `mtc.cli` compiles to a single self-contained binary. Its `issue` subcommand
-creates a self-signed MTC in one step — generate a real Ed25519 keypair,
+creates a self-signed MTC in one step — generate a real ML-DSA keypair,
 self-sign, and write the PEM files:
 
 ```bash
@@ -194,12 +194,12 @@ jolt-mtc/
   src/mtc/
     entry, tbs          MTCLogEntry/TBSCertificateLogEntry; TBS -> entry bridge
     log                 append-only issuance log (persistent)
-    cosigner, sig       CosignedSubtree; real Ed25519/ECDSA/RSA via jolt-crypto
+    cosigner, sig       CosignedSubtree; ML-DSA (FIPS 204) via jolt-crypto
     certificate         MTCProof/Cosignature, serialNumber, GREASE
     ca                  MTCCertificationAuthority extension
     landmarks           landmark sequences, publish format, landmark-relative certs
     anchors, iana       trust-anchor IDs, TLS trust_anchors, IANA registries
-    acme                ACME link relation + content type
+    acme                ACME link relation + content type + profiles (Let's Encrypt)
     policy              cosigner policies (quorum)
     relying-party       verification (full DER cert + single-pass hash)
     service            HTTP verification sidecar
@@ -216,8 +216,11 @@ The core is pure Clojure and needs nothing at runtime. Real signatures come
 from [jolt-lang/crypto](https://github.com/jolt-lang/crypto) (OpenSSL 3) and
 are opt-in:
 
-* `jolt -A:crypto …` — pulls jolt-crypto (Ed25519/ECDSA/RSA) for `mtc.sig`.
-* `jolt -A:server …` — crypto + `ring-chez-adapter` (HTTP) + `jolt.http-client`.
+* `jolt -A:crypto …` — pulls jolt-crypto (ML-DSA) for `mtc.sig`.
+* `jolt -A:server …` — crypto + `plumeria` (HTTP) + `jolt.http-client`.
+
+The only signature algorithm is **ML-DSA** (FIPS 204), the post-quantum
+scheme Let's Encrypt has announced for its Merkle Tree Certificates (December 2026).
 
 jolt-crypto currently declares `:jolt/min-version 0.8.0`; on a jolt build that
 reports an older version but has the needed runtime, set
@@ -286,10 +289,10 @@ negative tests for every layer.
 
 ## Status and honest limits
 
-Implemented and tested: the full normative surface — subtree proofs, logs,
+Implemented and tested: the full normative surface (subtree proofs, logs,
 entries, cosigners, quorum policies, certificates, landmark sequences and
 landmark-relative certificates, revocation ranges, the TLS trust_anchors
-extension, and the ACME/IANA constants — plus working nginx and envoy
+extension, and the ACME/IANA constants), plus working nginx and envoy
 integrations and a multi-witness deployment.
 
 Not here (deliberately): TLS-stack code that can *natively* verify MTC certs

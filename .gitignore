@@ -8,6 +8,8 @@ mtc-service
 mtc-service.build/
 mtc-ca
 mtc-ca.build/
+mtc-cosigner
+mtc-cosigner.build/
 cert.der
 demo/certs/
 demo/data/

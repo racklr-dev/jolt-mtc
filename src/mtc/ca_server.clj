@@ -2,7 +2,7 @@
 ;; Run: MTC_DATA_DIR=/data JOLT_SKIP_MIN_VERSION=1 jolt -A:server run -m mtc.ca-server
 (ns mtc.ca-server
   "A deployable MTC CA: issues standalone certificates on demand, persists its
-  Ed25519 cosigner key and append-only issuance log, and verifies presented
+  ML-DSA cosigner key and append-only issuance log, and verifies presented
   certificates. Self-consistent and self-signing (the CA cosigner signs its own
   subtrees).
 
@@ -13,7 +13,7 @@
     POST /verify GET /auth POST /ext_authz"
   (:require [clojure.data.json :as json]
             [clojure.string :as str]
-            [ring-chez.adapter :as adapter]
+            [plumeria.core :as adapter]
             [jolt.der :as der]
             [jolt.x509 :as x]
             [mtc.entry :as entry]
@@ -30,7 +30,7 @@
 
 (def ca-id [32473 1])
 (def cn-oid [2 5 4 3])
-(def ed25519-alg (der/encode [:seq [:oid [1 3 101 112]]]))
+(def ml-dsa-alg (sig/alg-id))
 (def mtc-sig-alg (der/encode [:seq [:oid [1 3 6 1 5 5 7 6 67]]]))
 (def data-dir (or (System/getenv "MTC_DATA_DIR") "/data"))
 
@@ -47,13 +47,13 @@
 
 (defn- load-key-or-gen []
   (let [kp (try
-             [(sig/parse-private-key "Ed25519" (read-bytes (path "ca-key.p8")))
-              (sig/parse-public-key "Ed25519" (read-bytes (path "ca-pub.spki")))]
+             [(sig/parse-private-key (read-bytes (path "ca-key.p8")))
+              (sig/parse-public-key (read-bytes (path "ca-pub.spki")))]
              (catch Throwable _ nil))]
-    (or kp (let [k (sig/ed25519-key-pair)
+    (or kp (let [k (sig/key-pair)
                  priv (:private k) pub (:public k)]
-             (write-bytes (path "ca-key.p8") (.getEncoded priv))
-             (write-bytes (path "ca-pub.spki") (.getEncoded pub))
+             (write-bytes (path "ca-key.p8") priv)
+             (write-bytes (path "ca-pub.spki") pub)
              [priv pub]))))
 
 (defn- issuer-name [] (x/encode-trust-anchor-name ca-id))
@@ -64,7 +64,7 @@
    :issuer (issuer-name)
    :validity (validity)
    :subject (x/encode-name [[[cn-oid [:utf8 subject]]]])
-   :subject-public-key-algorithm ed25519-alg
+   :subject-public-key-algorithm ml-dsa-alg
    :subject-public-key-info-hash (sha/digest spki)})
 
 (defn- log-entry-bytes [subject spki]
@@ -102,7 +102,7 @@
   (mapv (fn [url]
           {:url url
            :id (get (http-get-json (str url "/id")) "cosigner-id")
-           :public-key (sig/parse-public-key "Ed25519"
+           :public-key (sig/parse-public-key
                          (.decode (java.util.Base64/getDecoder)
                                   (get (http-get-json (str url "/public-key")) "public-key")))})
         cosigner-urls))
@@ -121,16 +121,16 @@
            :revoked-ranges (load-revoked)
            :config {:ca-id ca-id
                     :trusted-subtrees []
-                    :cosigner-verifiers (into [{:cosigner-id ca-id :public-key pub :verify-fn (sig/ed25519-verifier)}]
-                                              (map (fn [c] {:cosigner-id (:id c) :public-key (:public-key c) :verify-fn (sig/ed25519-verifier)}) cosigners))
+                    :cosigner-verifiers (into [{:cosigner-id ca-id :public-key pub :verify-fn (sig/verifier)}]
+                                              (map (fn [c] {:cosigner-id (:id c) :public-key (:public-key c) :verify-fn (sig/verifier)}) cosigners))
                     :cosigner-policy (if (seq witness-ids)
                                        (policy/ca-and-n-of ca-id witness-ids (min quorum (count witness-ids)))
                                        (policy/any-of [ca-id]))
                     :revoked-ranges []}})))
 
 (defn- issue! [state subject]
-  (let [kp (sig/ed25519-key-pair)
-        spki (.getEncoded (:public kp))
+  (let [kp (sig/key-pair)
+        spki (:public kp)
         entry (log-entry-bytes subject spki)
         new-log (log/append! (:log @state) entry)
         index (dec (log/tree-size new-log))
@@ -144,7 +144,7 @@
                :log-origin (cos/trust-anchor-name (rp/log-id ca-id 1))
                :start 0 :end (log/tree-size new-log)
                :subtree-hash (log/root-hash new-log)}
-          cosig (cos/sign (sig/ed25519-signer) (:ca-key @state) cst)
+          cosig (cos/sign (sig/signer) (:ca-key @state) cst)
           witness-sigs
           (mapv (fn [c]
                   (let [wcst {:cosigner-name (cos/trust-anchor-name (:id c))
@@ -168,7 +168,7 @@
                      :signatures (into [{:cosigner-id (cos/cosigner-id-bytes ca-id) :signature cosig}] witness-sigs)}
           der (build-cert serial subject spki mtc-proof)]
       (swap! state assoc :clients (assoc (:clients @state) index {:key (:private kp) :cert der}))
-      (write-bytes (path (str "client-" index ".p8")) (.getEncoded (:private kp)))
+      (write-bytes (path (str "client-" index ".p8")) (:private kp))
       {:index index :serial serial
        :root (svc/b64 (log/root-hash new-log))})))
 
@@ -188,7 +188,7 @@
 
           (= "/config" path)
           (svc/json-resp {:ca-id ca-id
-                          :cosigner-public-key (svc/b64 (.getEncoded (:ca-pub @state)))
+                          :cosigner-public-key (svc/b64 (:ca-pub @state))
                           :root (apply str (map (fn [x] (format "%02x" (bit-and x 0xff)))
                                                (log/root-hash (:log @state))))})
 
@@ -219,7 +219,7 @@
           (str/starts-with? path "/key/")
           (let [i (Long/parseLong (subs path 5))
                 c (get-in @state [:clients i])]
-            (if c {:status 200 :headers {"Content-Type" "application/x-pem-file"} :body (svc/key-pem (.getEncoded (:key c)))}
+            (if c {:status 200 :headers {"Content-Type" "application/x-pem-file"} :body (svc/key-pem (:key c))}
                   {:status 404 :body "no such key"}))
 
           (and (= "/verify" path) (= :post method))

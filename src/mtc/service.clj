@@ -1,4 +1,4 @@
-;; A small MTC CA + verification sidecar over ring-chez-adapter.
+;; A small MTC CA + verification sidecar over plumeria.
 ;; Run: JOLT_SKIP_MIN_VERSION=1 jolt -A:server run -m mtc.service
 (ns mtc.service
   "An HTTP sidecar that issues one Merkle Tree Certificate for a demo client
@@ -13,7 +13,7 @@
     POST /ext_authz     -> envoy ext_authz HTTP CheckRequest JSON"
   (:require [clojure.data.json :as json]
             [clojure.string :as str]
-            [ring-chez.adapter :as adapter]
+            [plumeria.core :as adapter]
             [jolt.der :as der]
             [jolt.x509 :as x]
             [mtc.entry :as entry]
@@ -27,15 +27,15 @@
 
 (def ca-id [32473 1])
 (def cn-oid [2 5 4 3])
-(def ed25519-alg (der/encode [:seq [:oid [1 3 101 112]]]))
+(def ml-dsa-alg (sig/alg-id))
 (def mtc-sig-alg (der/encode [:seq [:oid [1 3 6 1 5 5 7 6 67]]]))
 
 ;; --- CA setup ----------------------------------------------------------------
 
 (defn setup-ca []
-  (let [client-kp (sig/ed25519-key-pair)
-        cosigner-kp (sig/ed25519-key-pair)
-        spki (.getEncoded (:public client-kp))
+  (let [client-kp (sig/key-pair)
+        cosigner-kp (sig/key-pair)
+        spki (:public client-kp)
         spki-hash (sha/digest spki)
         issuer (x/encode-trust-anchor-name ca-id)
         validity (x/encode-validity [:utc "240101000000Z"] [:utc "260101000000Z"])
@@ -44,7 +44,7 @@
              :issuer issuer
              :validity validity
              :subject subject
-             :subject-public-key-algorithm ed25519-alg
+             :subject-public-key-algorithm ml-dsa-alg
              :subject-public-key-info-hash spki-hash}
         entry (entry/encode-mtc-log-entry [] entry/tbs-cert-entry
                                           (entry/encode-tbs-cert-log-entry-fields tbs))
@@ -56,7 +56,7 @@
              :log-origin (cos/trust-anchor-name (rp/log-id ca-id 1))
              :start 0 :end 1
              :subtree-hash (log/root-hash L)}
-        cosig (cos/sign (sig/ed25519-signer) (:private cosigner-kp) cst)
+        cosig (cos/sign (sig/signer) (:private cosigner-kp) cst)
         mtc-proof {:extensions []
                    :start 0 :end 1
                    :inclusion-proof proof
@@ -81,7 +81,7 @@
               :trusted-subtrees []
               :cosigner-verifiers [{:cosigner-id ca-id
                                     :public-key (:public cosigner-kp)
-                                    :verify-fn (sig/ed25519-verifier)}]
+                                    :verify-fn (sig/verifier)}]
               :cosigner-policy (fn [ids] (some #{ca-id} ids))
               :revoked-ranges []}}))
 
@@ -157,7 +157,7 @@
 
       (= "/client-key" path)
       {:status 200 :headers {"Content-Type" "application/x-pem-file"}
-       :body (key-pem (.getEncoded (:client-key state)))}
+       :body (key-pem (:client-key state))}
 
       (and (= "/verify" path) (= :post method))
       (let [body (body-bytes req)

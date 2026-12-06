@@ -5,7 +5,7 @@
 
   Usage:
     mtc.cli issue <subject> [out-prefix]
-        Generate an Ed25519 keypair, self-sign a standalone MTC for the
+        Generate an ML-DSA keypair, self-sign a standalone MTC for the
         subject, write <prefix>.crt and <prefix>.key (PEM), and self-verify.
         Default prefix is the subject with non-alphanumerics replaced by '_'.
 
@@ -25,7 +25,7 @@
 
 (def ca-id [32473 1])
 (def cn-oid [2 5 4 3])
-(def ed25519-alg (der/encode [:seq [:oid [1 3 101 112]]]))
+(def ml-dsa-alg (sig/alg-id))
 (def mtc-sig-alg (der/encode [:seq [:oid [1 3 6 1 5 5 7 6 67]]]))
 
 (defn hex [b] (apply str (map (fn [x] (format "%02x" (bit-and x 0xff))) b)))
@@ -54,14 +54,14 @@
   "Issue a self-signed standalone MTC for `subject`. Returns
   {:cert der :key pkcs8 :serial n}."
   [subject]
-  (let [client-kp (sig/ed25519-key-pair)
-        ca-kp (sig/ed25519-key-pair)
-        spki (.getEncoded (:public client-kp))
+  (let [client-kp (sig/key-pair)
+        ca-kp (sig/key-pair)
+        spki (:public client-kp)
         tbs {:version 2
              :issuer (issuer-name)
              :validity (validity)
              :subject (x/encode-name [[[cn-oid [:utf8 subject]]]])
-             :subject-public-key-algorithm ed25519-alg
+             :subject-public-key-algorithm ml-dsa-alg
              :subject-public-key-info-hash (sha/digest spki)}
         entry (entry/encode-mtc-log-entry [] entry/tbs-cert-entry
                                           (entry/encode-tbs-cert-log-entry-fields tbs))
@@ -73,16 +73,16 @@
              :log-origin (cos/trust-anchor-name (rp/log-id ca-id 1))
              :start 0 :end 1
              :subtree-hash (log/root-hash L)}
-        cosig (cos/sign (sig/ed25519-signer) (:private ca-kp) cst)
+        cosig (cos/sign (sig/signer) (:private ca-kp) cst)
         mtc-proof {:extensions [] :start 0 :end 1 :inclusion-proof proof
                    :signatures [{:cosigner-id (cos/cosigner-id-bytes ca-id) :signature cosig}]}
         cert-der (build-cert subject spki serial mtc-proof)
         config {:ca-id ca-id :trusted-subtrees []
-                :cosigner-verifiers [{:cosigner-id ca-id :public-key (:public ca-kp) :verify-fn (sig/ed25519-verifier)}]
+                :cosigner-verifiers [{:cosigner-id ca-id :public-key (:public ca-kp) :verify-fn (sig/verifier)}]
                 :cosigner-policy (fn [ids] (some #{ca-id} ids))
                 :revoked-ranges []}]
     {:cert cert-der
-     :key (.getEncoded (:private client-kp))
+     :key (:private client-kp)
      :serial serial
      :valid (rp/verify-certificate config cert-der)}))
 

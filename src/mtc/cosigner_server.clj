@@ -1,7 +1,7 @@
 ;; A standalone cosigner (witness/mirror) service.
 ;; Run: MTC_DATA_DIR=/data MTC_COSIGNER_ID=32473.1.101 MTC_CA_URL=http://ca:8080 JOLT_SKIP_MIN_VERSION=1 jolt -A:server run -m mtc.cosigner-server
 (ns mtc.cosigner-server
-  "A cosigner with its own Ed25519 identity that follows the CA's issuance log.
+  "A cosigner with its own ML-DSA identity that follows the CA's issuance log.
   Before signing a submitted CosignedSubtree it advances its own log view to
   the CA's checkpoint, verifies the view's root matches the CA's root (fork
   detection), and verifies the submitted subtree hash matches its own view.
@@ -9,7 +9,7 @@
   Endpoints: GET /health /id /public-key /checkpoint, POST /cosign."
   (:require [clojure.data.json :as json]
             [clojure.string :as str]
-            [ring-chez.adapter :as adapter]
+            [plumeria.core :as adapter]
             [mtc.cosigner :as cos]
             [mtc.log :as log]
             [jolt.merkle :as m]
@@ -35,13 +35,13 @@
 
 (defn- load-key-or-gen []
   (let [k (try
-            [(sig/parse-private-key "Ed25519" (read-bytes (path "cosigner-key.p8")))
-             (sig/parse-public-key "Ed25519" (read-bytes (path "cosigner-pub.spki")))]
+            [(sig/parse-private-key (read-bytes (path "cosigner-key.p8")))
+             (sig/parse-public-key (read-bytes (path "cosigner-pub.spki")))]
             (catch Throwable _ nil))]
-    (or k (let [kp (sig/ed25519-key-pair)
+    (or k (let [kp (sig/key-pair)
                 priv (:private kp) pub (:public kp)]
-            (write-bytes (path "cosigner-key.p8") (.getEncoded priv))
-            (write-bytes (path "cosigner-pub.spki") (.getEncoded pub))
+            (write-bytes (path "cosigner-key.p8") priv)
+            (write-bytes (path "cosigner-pub.spki") pub)
             [priv pub]))))
 
 (defn- make-state []
@@ -77,7 +77,7 @@
 
           (= "/id" path) (svc/json-resp {"cosigner-id" cosigner-id})
 
-          (= "/public-key" path) (svc/json-resp {"public-key" (b64 (.getEncoded pub))})
+          (= "/public-key" path) (svc/json-resp {"public-key" (b64 pub)})
 
           (= "/checkpoint" path)
           (svc/json-resp {"size" (log/tree-size (:log @state))
@@ -98,7 +98,7 @@
                 expected (m/mth (log/node-table (:log @state)) start end)
                 _ (when-not (m/bytes= expected (:subtree-hash cst))
                     (throw (ex-info "subtree hash mismatch" {:start start :end end})))]
-            (svc/json-resp {"signature" (b64 (cos/sign (sig/ed25519-signer) priv cst))}))
+            (svc/json-resp {"signature" (b64 (cos/sign (sig/signer) priv cst))}))
 
           :else {:status 404 :body (str "not found: " path)}))
       (catch Throwable e {:status 500 :headers {"Content-Type" "application/json"}
