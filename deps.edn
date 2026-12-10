@@ -4,10 +4,10 @@
 
  :deps {racklr-dev/jolt-merkle
         {:git/url "https://github.com/racklr-dev/jolt-merkle"
-         :git/sha "06e135fe8ff54257542e857fd45831a4fd6b5e6f"}
+         :git/sha "249befa64e30b6c00b758e7488df335cd3bb0ce6"}
         racklr-dev/jolt-x509
         {:git/url "https://github.com/racklr-dev/jolt-x509"
-         :git/sha "40b7d127b8d53c72f33ebcced5bb60d0f43eebf5"}}
+         :git/sha "59c824888827abf7e71112339877a07d0acea8a1"}}
 
  ;; :crypto — real signature algorithms (mtc.sig)
  ;; :server — the HTTP CA/verifier/cosigner services over plumeria
